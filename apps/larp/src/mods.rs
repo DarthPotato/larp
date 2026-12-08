@@ -1,6 +1,7 @@
 //! Native mod DLL/ASI loader and MFG Unlocker loader for `larp`.
 //!
-//! - `LARP_MFG_UNLOCKER=1` (or `true`/`on`) or `LARP_MFG_UNLOCKER_DLL=<path>`: enables the
+//! - `LARP_MFG_UNLOCKER=1` (or `true`/`on`) or `LARP_MFG_UNLOCKER_DLL=<path>` (unless
+//!   `LARP_MFG_UNLOCKER=0`/`false`/`off`, which wins over the path): enables the
 //!   built-in native MFG unlocker (`2x`–`6x` on RTX 40 Ada / RTX 50 Blackwell) and also loads
 //!   an external MFG Unlocker DLL (`winmm.dll` or `MFGUnlocker.dll`) before the D3D12 device or
 //!   Streamline initializes when present (picking Streamline automatically if external proxy +
@@ -49,9 +50,25 @@ pub fn mfg_loaded() -> bool {
 
 /// Whether MFG Unlocker is asked for: `LARP_MFG_UNLOCKER=1`/`true`/`on` (the
 /// environment's, or the settings menu's start option) or
-/// `LARP_MFG_UNLOCKER_DLL`.
+/// `LARP_MFG_UNLOCKER_DLL`, unless `LARP_MFG_UNLOCKER` says off.
 fn mfg_asked() -> bool {
-    std::env::var_os("LARP_MFG_UNLOCKER_DLL").is_some_and(|v| !v.is_empty()) || larp_hle::mfg::enabled()
+    mfg_asked_by(
+        std::env::var("LARP_MFG_UNLOCKER").ok().as_deref(),
+        std::env::var_os("LARP_MFG_UNLOCKER_DLL").is_some_and(|v| !v.is_empty()),
+    )
+}
+
+/// [`mfg_asked`] from the value of `LARP_MFG_UNLOCKER` (`switch`) and whether
+/// `LARP_MFG_UNLOCKER_DLL` names a file (`dll_named`). An explicit off
+/// (`0`, `false`, `off`) wins over the path: a launcher can keep the path set
+/// and turn the unlocker off with the switch alone.
+fn mfg_asked_by(switch: Option<&str>, dll_named: bool) -> bool {
+    let switch = switch.map(|v| v.trim().to_ascii_lowercase());
+    match switch.as_deref() {
+        Some("0" | "false" | "off") => false,
+        Some("1" | "true" | "on") => true,
+        _ => dll_named,
+    }
 }
 
 /// Where an external MFG Unlocker DLL (`winmm.dll` or `MFGUnlocker.dll`) is
@@ -458,6 +475,30 @@ mod fg_choice_tests {
                 FgChoice { streamline: false, warn: Some(Missing::Proxy) },
                 "Streamline {streamline}"
             );
+        }
+    }
+
+    #[test]
+    fn an_explicit_off_wins_over_the_dll_path() {
+        for off in ["0", "false", "off", " OFF ", "False"] {
+            assert!(!mfg_asked_by(Some(off), true), "{off:?} with a path");
+            assert!(!mfg_asked_by(Some(off), false), "{off:?} without a path");
+        }
+    }
+
+    #[test]
+    fn the_dll_path_alone_still_asks_for_the_unlocker() {
+        assert!(mfg_asked_by(None, true));
+        assert!(mfg_asked_by(Some(""), true));
+        assert!(!mfg_asked_by(None, false));
+        assert!(!mfg_asked_by(Some(""), false));
+    }
+
+    #[test]
+    fn an_explicit_on_asks_with_or_without_the_path() {
+        for on in ["1", "true", "on", " On "] {
+            assert!(mfg_asked_by(Some(on), true), "{on:?} with a path");
+            assert!(mfg_asked_by(Some(on), false), "{on:?} without a path");
         }
     }
 
