@@ -1144,6 +1144,42 @@ pub fn on_present(hook: fn()) {
     let _ = ON_PRESENT.set(hook);
 }
 
+/// Local experiment (bench build only), `LARP_BENCH_PACE=<fraction>`: a present that
+/// comes sooner than that fraction of the recent mean interval is held until then.
+fn bench_pace() {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static FRACTION: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    static STATE: Mutex<(Option<Instant>, f64)> = Mutex::new((None, 0.0));
+    let Some(fraction) = *FRACTION.get_or_init(|| {
+        let f = std::env::var("LARP_BENCH_PACE").ok().and_then(|v| v.trim().parse::<f64>().ok()).filter(|f| *f > 0.0 && *f < 1.5);
+        if let Some(f) = f {
+            tracing::info!(fraction = f, "bench pacing: presents held to that part of the mean interval (LARP_BENCH_PACE)");
+        }
+        f
+    }) else {
+        return;
+    };
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    if let Some(last) = state.0 {
+        let since = now.duration_since(last).as_secs_f64();
+        let mean = state.1;
+        if mean > 0.0 && since < mean * fraction {
+            let hold = mean * fraction - since;
+            // Not past 100 ms: a stall is a stall.
+            if hold < 0.1 {
+                std::thread::sleep(Duration::from_secs_f64(hold));
+            }
+        }
+        let interval = Instant::now().duration_since(last).as_secs_f64();
+        if interval < 0.25 {
+            state.1 = if mean > 0.0 { mean * 0.9 + interval * 0.1 } else { interval };
+        }
+    }
+    state.0 = Some(Instant::now());
+}
+
 /// Frames presented so far ([`FRAMES`]).
 pub(crate) fn presented() -> u64 {
     FRAMES.load(Ordering::Relaxed)
@@ -1184,6 +1220,7 @@ extern "system" fn present(
     _parameters: *const u8,
 ) -> HRESULT {
     larp_tracy::title_thread_name("title: presents");
+    bench_pace();
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Present);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Present);
     #[cfg(feature = "diagnostics")]
