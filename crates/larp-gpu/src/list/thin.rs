@@ -90,6 +90,13 @@ pub(crate) fn on() -> bool {
 }
 
 mod adapt;
+mod pace;
+
+/// Before the title's present: spaces presents that come in pairs while
+/// threads of ours translate ([`pace`]).
+pub(super) fn before_present() {
+    pace::before_present(on() && deferring());
+}
 
 /// `LARP_DEFER_LISTS=auto` ([`adapt`]).
 static AUTO: OnceLock<bool> = OnceLock::new();
