@@ -115,6 +115,14 @@ pub(super) struct Verdict {
     pub(super) ratio: f64,
 }
 
+impl Verdict {
+    /// How long the way it chose is kept before the next trial: [`RETRY`]
+    /// after a trial that could compare too few pairs, else [`HOLD`].
+    pub(super) fn hold(&self) -> Duration {
+        if self.pairs * 2 < PAIRS { RETRY } else { HOLD }
+    }
+}
+
 /// Decides from pairs of (deferring, not) windows.
 pub(super) fn verdict(pairs: &[(Window, Window)]) -> Verdict {
     let mut ratios: Vec<f64> = pairs
@@ -222,8 +230,7 @@ impl Adapt {
                 }
                 let v = verdict(pairs);
                 self.defer = v.defer;
-                let next = if v.pairs * 2 < PAIRS { RETRY } else { HOLD };
-                self.phase = Phase::Keeping { until: now + next };
+                self.phase = Phase::Keeping { until: now + v.hold() };
                 Some(v)
             }
         }
@@ -326,6 +333,20 @@ mod tests {
         assert_eq!(world.len(), 1, "{world:?}");
         assert!(world[0].defer && world[0].pairs == PAIRS, "{world:?}");
         assert!(a.defer());
+    }
+
+    #[test]
+    fn a_verdict_keeps_its_way_for_the_retry_or_the_hold() {
+        let (mut at, mut drawn) = (Instant::now(), 0);
+        let mut a = Adapt::new(at);
+        // The menus compare no pairs: the next trial comes after RETRY.
+        let menus = run(&mut a, &mut at, &mut drawn, 14.0, |defer, _| (if defer { 10.0 } else { 16.0 }, 120));
+        assert_eq!(menus[0].pairs, 0, "{menus:?}");
+        assert_eq!(menus[0].hold(), RETRY, "{menus:?}");
+        // A trial in the world compares them all: the way is kept for HOLD.
+        let world = run(&mut a, &mut at, &mut drawn, 20.0, |defer, _| (if defer { 25.0 } else { 33.0 }, 6000));
+        assert_eq!(world[0].pairs, PAIRS, "{world:?}");
+        assert_eq!(world[0].hold(), HOLD, "{world:?}");
     }
 
     #[test]
