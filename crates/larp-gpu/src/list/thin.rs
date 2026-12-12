@@ -105,6 +105,7 @@ fn deferring() -> bool {
 /// A frame the title presented (`crate::host`'s meter): with
 /// `LARP_DEFER_LISTS=auto`, tells [`adapt`], which may switch who translates.
 pub(crate) fn frame(now: std::time::Instant) {
+    probe_line(now);
     if !AUTO.get().copied().unwrap_or(false) {
         return;
     }
@@ -126,6 +127,38 @@ pub(crate) fn frame(now: std::time::Instant) {
             v.hold().as_secs(),
         );
     }
+}
+
+// MEASUREMENT PROBE (local only, not for the PR): the bytes of streams handed
+// over and not yet given back (the recordings' `chunks` and `kept`), their most
+// since the last line and since the start, and the pool's bytes.
+static PROBE_IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static PROBE_MOST_LINE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static PROBE_MOST_RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static PROBE_LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+fn probe_added(bytes: usize) {
+    let now = PROBE_IN_FLIGHT.fetch_add(bytes, Relaxed) + bytes;
+    PROBE_MOST_LINE.fetch_max(now, Relaxed);
+    PROBE_MOST_RUN.fetch_max(now, Relaxed);
+}
+
+fn probe_line(now: std::time::Instant) {
+    let mut last = held(&PROBE_LAST);
+    if last.is_some_and(|l| now.saturating_duration_since(l) < std::time::Duration::from_secs(5)) {
+        return;
+    }
+    *last = Some(now);
+    drop(last);
+    let mib = |b: usize| b as f64 / (1024.0 * 1024.0);
+    let pool = held(&WORDS).bytes;
+    tracing::info!(
+        "deferred lists probe: in flight {:.2} MiB now, {:.2} MiB most in this line, {:.2} MiB most in the run; pool {:.2} MiB",
+        mib(PROBE_IN_FLIGHT.load(Relaxed)),
+        mib(PROBE_MOST_LINE.swap(PROBE_IN_FLIGHT.load(Relaxed), Relaxed)),
+        mib(PROBE_MOST_RUN.load(Relaxed)),
+        mib(pool),
+    );
 }
 
 fn held<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -216,6 +249,7 @@ impl Front {
         }
         let fresh = held(&WORDS).take().unwrap_or_else(|| Vec::with_capacity(chunk() + 256));
         let words = std::mem::replace(&mut self.words, fresh);
+        probe_added(words.capacity() * 8);
         recording.handed.fetch_add(1, Release);
         let schedule = {
             let mut inner = held(&recording.inner);
@@ -288,6 +322,7 @@ impl Pool {
 fn give_back(streams: Vec<Vec<u64>>) {
     let mut words = held(&WORDS);
     for s in streams {
+        PROBE_IN_FLIGHT.fetch_sub(s.capacity() * 8, Relaxed);
         words.keep(s);
     }
 }
